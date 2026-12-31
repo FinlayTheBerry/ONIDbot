@@ -17,6 +17,8 @@ import base64
 import secrets
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 import shlex
+import re
+from typing import Optional
 
 # Bot authentication url:
 # https://discord.com/oauth2/authorize?client_id={CLIENTID}
@@ -368,22 +370,55 @@ async def DIS_PostVerificationButton(interaction: discord.Interaction):
         return
     except Exception as ex:
         LOG_Exception(ex)
-@discord_command_tree.command(name="get_verification_info", description="Prints all the information ONIDbot has about a given Discord user.")
-async def DIS_GetVerificationInfo(interaction: discord.Interaction, user: discord.User):
+@discord_command_tree.command(name="get_verification_info", description="Prints all the information ONIDbot has about a given Discord user or OSU email.")
+async def DIS_GetVerificationInfo(interaction: discord.Interaction, user: Optional[discord.User] = None, email: Optional[str] = None):
     try:
         await interaction.response.defer(ephemeral=True)
+        guild_str = DIS_FormatGuild(interaction.guild) if interaction.guild is not None else "DM"
         if not interaction.user.id in DB:
-            LOG_Warning(f"Get Info - Requester Not Verified - {DIS_FormatUser(interaction.user)} - {DIS_FormatUser(user)} - {DIS_FormatGuild(interaction.guild)}")
+            target_str = DIS_FormatUser(user) if user is not None else (f"\"{email}\"" if email is not None else "None")
+            LOG_Warning(f"Get Info - Requester Not Verified - {DIS_FormatUser(interaction.user)} - {target_str} - {guild_str}")
             await interaction.followup.send("You must be verified by ONIDbot to run this command.", ephemeral=True)
             return
-        elif user.id in DB:
-            LOG_Info(f"Get Info - Success (Verified) - {DIS_FormatUser(interaction.user)} - {DIS_FormatUser(user)} - \"{DB[user.id]['onid_name']}\" {DB[user.id]['onid_email']} - {DIS_FormatGuild(interaction.guild)}")
-            await interaction.followup.send(f"{user.mention} is verified as \"{DB[user.id]['onid_name']}\" {DB[user.id]['onid_email']}.", ephemeral=True)
+        if (user is None) == (email is None):
+            user_str = DIS_FormatUser(user) if user is not None else "None"
+            email_str = f"\"{email}\"" if email is not None else "None"
+            LOG_Warning(f"Get Info - Invalid Arguments - {DIS_FormatUser(interaction.user)} - user={user_str} email={email_str} - {guild_str}")
+            await interaction.followup.send("Please provide either a Discord user or an OSU email address (not both).", ephemeral=True)
             return
+        if user is not None:
+            if user.id in DB:
+                LOG_Info(f"Get Info - Success (Verified) - {DIS_FormatUser(interaction.user)} - {DIS_FormatUser(user)} - \"{DB[user.id]['onid_name']}\" {DB[user.id]['onid_email']} - {guild_str}")
+                await interaction.followup.send(f"{user.mention} is verified as \"{DB[user.id]['onid_name']}\" {DB[user.id]['onid_email']}.", ephemeral=True)
+                return
+            else:
+                LOG_Info(f"Get Info - Success (Not Verified) - {DIS_FormatUser(interaction.user)} - {DIS_FormatUser(user)} - {guild_str}")
+                await interaction.followup.send(f"{user.mention} is not verified.", ephemeral=True)
+                return
         else:
-            LOG_Info(f"Get Info - Success (Not Verified) - {DIS_FormatUser(interaction.user)} - {DIS_FormatUser(user)} - {DIS_FormatGuild(interaction.guild)}")
-            await interaction.followup.send(f"{user.mention} is not verified.", ephemeral=True)
-            return
+            onid_email = email.strip().lower()
+            if onid_email and "@" not in onid_email:
+                onid_email = f"{onid_email}@oregonstate.edu"
+            local_part, _, domain = onid_email.partition("@")
+            if domain != "oregonstate.edu" or re.fullmatch(r"[a-z0-9._+-]+", local_part) is None or local_part.startswith(".") or local_part.endswith(".") or ".." in local_part:
+                LOG_Warning(f"Get Info - Bad Email - {DIS_FormatUser(interaction.user)} - \"{email}\" - {guild_str}")
+                await interaction.followup.send("The email address provided is invalid or does not end with @oregonstate.edu.", ephemeral=True)
+                return
+            matches = [
+                (uid, info)
+                for uid, info in DB.items()
+                if isinstance(info.get("onid_email"), str) and info["onid_email"].strip().lower() == onid_email
+            ]
+            if matches:
+                lines = [f"<@{uid}> is verified as \"{info['onid_name']}\" {info['onid_email']}." for uid, info in matches]
+                match_summary = ", ".join(f"{uid} (\"{info['onid_name']}\" {info['onid_email']})" for uid, info in matches)
+                LOG_Info(f"Get Info - Success (Verified) - {DIS_FormatUser(interaction.user)} - \"{onid_email}\" - {match_summary} - {guild_str}")
+                await interaction.followup.send("\n".join(lines), ephemeral=True)
+                return
+            else:
+                LOG_Info(f"Get Info - Success (Not Verified) - {DIS_FormatUser(interaction.user)} - \"{onid_email}\" - {guild_str}")
+                await interaction.followup.send(f"{onid_email} is not verified.", ephemeral=True)
+                return
     except Exception as ex:
         LOG_Exception(ex)
 # endregion
